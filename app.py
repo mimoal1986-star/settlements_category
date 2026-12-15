@@ -3,7 +3,6 @@ import pandas as pd
 import numpy as np
 import re
 import io
-import os
 import json
 import base64
 import requests
@@ -31,10 +30,7 @@ NEW_COLS = [
     "Для НП 6 → НП 5 расстояние",
 ]
 
-FINAL_COLS = ["Город new", "Область new", "СВЗ регион new", "Категория new", "Категория new с КФ доезда"]
-
-# Внутренние колонки: СВЗ регион строки-донора (в выгрузку не попадают)
-CODE_COLS = ["_code_12", "_code_34", "_code_5"]
+FINAL_COLS = ["Город new", "Область new", "Категория new", "Категория new с КФ доезда"]
 
 GRAD_TO_CAT = {
     "миллионник": 1,
@@ -217,6 +213,20 @@ def squeeze(s):
     return re.sub(r"\s+", " ", str(s).strip())
 
 
+def norm_series(s):
+    """Векторный аналог squeeze: строка -> обрезанные одиночные пробелы."""
+    s = s.astype("string")
+    s = s.str.replace(r"\s+", " ", regex=True).str.strip()
+    return s.fillna("")
+
+
+def nonempty_series(s):
+    """Векторный аналог not is_empty: непустые значения (не '', '-', '—')."""
+    s = s.astype("string").str.strip()
+    mask = s.notna() & (s != "") & (s != "-") & (s != "—")
+    return mask.fillna(False).astype(bool)
+
+
 def find_col(df, target):
     if target is None:
         return None
@@ -367,7 +377,6 @@ def compute_city_new(sheet_res):
     sheet_res = sheet_res.copy()
     sheet_res["Город new"] = None
     sheet_res["Область new"] = None
-    sheet_res["СВЗ регион new"] = None
     sheet_res["Категория new"] = None
     sheet_res["Категория new с КФ доезда"] = None
 
@@ -385,37 +394,31 @@ def compute_city_new(sheet_res):
         K = row.get("Для НП 3-6 → НП 1, 2 Имя НП")
         L = row.get("Для НП 3-6 → НП 1, 2 расстояние")
         K_reg = row.get("Для НП 3-6 → НП 1, 2 Область")
-        K_code = row.get("_code_12")
         M = row.get("Для НП 5-6 → НП 3, 4 Имя НП")
         N = row.get("Для НП 5-6 → НП 3, 4 расстояние")
         M_reg = row.get("Для НП 5-6 → НП 3, 4 Область")
-        M_code = row.get("_code_34")
         O = row.get("Для НП 6 → НП 5 Имя НП")
         P = row.get("Для НП 6 → НП 5 расстояние")
         O_reg = row.get("Для НП 6 → НП 5 Область")
-        O_code = row.get("_code_5")
 
         B = squeeze(row["Город"])
         B_reg = squeeze(row["Область"])
-        B_code = squeeze(row["СВЗ регион"])
         B_cat = row["Категория"]
 
         L_f = to_float(L); N_f = to_float(N); P_f = to_float(P)
 
         matched_name = None
         matched_reg = None
-        matched_code = None
         if not pd.isna(L_f) and L_f < 31:
-            matched_name = K; matched_reg = K_reg; matched_code = K_code
+            matched_name = K; matched_reg = K_reg
         elif not pd.isna(N_f) and N_f < 21:
-            matched_name = M; matched_reg = M_reg; matched_code = M_code
+            matched_name = M; matched_reg = M_reg
         elif not pd.isna(P_f) and P_f < 11:
-            matched_name = O; matched_reg = O_reg; matched_code = O_code
+            matched_name = O; matched_reg = O_reg
 
         if matched_name is not None and not is_empty(matched_name):
             sheet_res.at[i, "Город new"] = matched_name
             sheet_res.at[i, "Область new"] = matched_reg
-            sheet_res.at[i, "СВЗ регион new"] = matched_code
             if not is_empty(matched_reg):
                 cat_new = city_to_cat.get(
                     (squeeze(matched_name).lower(), squeeze(matched_reg).lower())
@@ -426,7 +429,6 @@ def compute_city_new(sheet_res):
         else:
             sheet_res.at[i, "Город new"] = B
             sheet_res.at[i, "Область new"] = B_reg
-            sheet_res.at[i, "СВЗ регион new"] = B_code
             cat_new = B_cat
 
         sheet_res.at[i, "Категория new"] = cat_new
@@ -648,25 +650,23 @@ def find_nearest(src_df, tgt_df):
     n = len(src_df)
     names = np.array([None] * n, dtype=object)
     regions = np.array([None] * n, dtype=object)
-    codes = np.array([None] * n, dtype=object)
     dists = np.full(n, np.nan)
     if len(tgt_df) == 0 or n == 0:
-        return names, regions, codes, dists
+        return names, regions, dists
     tgt = tgt_df[
         tgt_df["lat"].notna() & tgt_df["lon"].notna() &
         (tgt_df["_name_orig"].astype(str).str.strip() != "") &
         (tgt_df["_region_orig"].astype(str).str.strip() != "")
     ].copy()
     if len(tgt) == 0:
-        return names, regions, codes, dists
+        return names, regions, dists
     D = haversine_matrix(src_df["lat"].values, src_df["lon"].values,
                          tgt["lat"].values, tgt["lon"].values)
     idx = D.argmin(axis=1)
     names = tgt["_name_orig"].values[idx]
     regions = tgt["_region_orig"].values[idx]
-    codes = tgt["_code_orig"].values[idx]
     dists = D[np.arange(n), idx]
-    return names, regions, codes, dists
+    return names, regions, dists
 
 
 # ==================== МАТЧИНГ ====================
@@ -771,6 +771,203 @@ def df_to_csv_bytes(df):
     buf = io.BytesIO()
     df.to_csv(buf, index=False, encoding="utf-8-sig")
     return buf.getvalue()
+
+
+# ==================== СПРАВОЧНИК ОКРУГОВ И РЕГИОНОВ ====================
+# Ключ — «Регион short» (значение из колонки «СВЗ регион»).
+# Значение — кортеж (Округ, Регион).
+REGION_REF = {
+    "AA": ("СНГ", ""),
+    "AD": ("ЮЖНЫЙ ФО", "Республика Адыгея"),
+    "AL": ("СИБИРСКИЙ ФО", "Алтайский край"),
+    "AM": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Амурская область"),
+    "AR": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Архангельская область"),
+    "AS": ("ЮЖНЫЙ ФО", "Астраханская область"),
+    "BA": ("СНГ", ""),
+    "BK": ("ПРИВОЛЖСКИЙ ФО", "Республика Башкортостан"),
+    "BL": ("ЦЕНТРАЛЬНЫЙ ФО", "Белгородская область"),
+    "BR": ("ЦЕНТРАЛЬНЫЙ ФО", "Брянская область"),
+    "BU": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Республика Бурятия"),
+    "CK": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Чукотский автономный округ"),
+    "CL": ("УРАЛЬСКИЙ ФО", "Челябинская область"),
+    "CN": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Республика Чечня"),
+    "CV": ("ПРИВОЛЖСКИЙ ФО", "Чувашская Республика"),
+    "DA": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Республика Дагестан"),
+    "ER": ("СНГ", ""),
+    "GA": ("СИБИРСКИЙ ФО", ""),
+    "HM": ("СНГ", ""),
+    "IN": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Республика Ингушетия"),
+    "IR": ("СИБИРСКИЙ ФО", "Иркутская область"),
+    "IV": ("ЦЕНТРАЛЬНЫЙ ФО", "Ивановская область"),
+    "KA": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Камчатский край"),
+    "KB": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Кабардино-Балкарская Республика"),
+    "KC": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Карачаево-Черкесская Республика"),
+    "KD": ("ЮЖНЫЙ ФО", "Краснодарский край"),
+    "KE": ("СИБИРСКИЙ ФО", "Кемеровская область"),
+    "KG": ("ЦЕНТРАЛЬНЫЙ ФО", "Калужская область"),
+    "KH": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Хабаровский край"),
+    "KI": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Республика Карелия"),
+    "KK": ("СИБИРСКИЙ ФО", "Республика Хакасия"),
+    "KL": ("ЮЖНЫЙ ФО", "Республика Калмыкия"),
+    "KM": ("УРАЛЬСКИЙ ФО", "Ханты-Мансийский автономный округ - Югра (Тюменская обл.)"),
+    "KN": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Калининградская область"),
+    "KO": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Республика Коми"),
+    "KR": ("КЦ", ""),
+    "KS": ("ЦЕНТРАЛЬНЫЙ ФО", "Курская область"),
+    "KT": ("ЦЕНТРАЛЬНЫЙ ФО", "Костромская область"),
+    "KU": ("УРАЛЬСКИЙ ФО", "Курганская область"),
+    "KV": ("ПРИВОЛЖСКИЙ ФО", "Кировская область"),
+    "KY": ("СИБИРСКИЙ ФО", "Красноярский край"),
+    "LN": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Ленинградская область"),
+    "LP": ("ЦЕНТРАЛЬНЫЙ ФО", "Липецкая область"),
+    "MC": ("ЦЕНТРАЛЬНЫЙ ФО", "Москва"),
+    "ME": ("ПРИВОЛЖСКИЙ ФО", "Республика Марий Эл"),
+    "MG": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Магаданская область"),
+    "MM": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Мурманская область"),
+    "MR": ("ПРИВОЛЖСКИЙ ФО", "Республика Мордовия"),
+    "MS": ("ЦЕНТРАЛЬНЫЙ ФО", "Московская область"),
+    "NG": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Новгородская область"),
+    "NN": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Ненецкий автономный округ (Архангелская обл.)"),
+    "NO": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Республика Северная Осетия - Алания"),
+    "NS": ("СИБИРСКИЙ ФО", "Новосибирская область"),
+    "NZ": ("ПРИВОЛЖСКИЙ ФО", "Нижегородская область"),
+    "OB": ("ПРИВОЛЖСКИЙ ФО", "Оренбургская область"),
+    "OL": ("ЦЕНТРАЛЬНЫЙ ФО", "Орловская область"),
+    "OM": ("СИБИРСКИЙ ФО", "Омская область"),
+    "PE": ("ПРИВОЛЖСКИЙ ФО", "Пермский край"),
+    "PR": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Приморский край"),
+    "PS": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Псковская область"),
+    "PZ": ("ПРИВОЛЖСКИЙ ФО", "Пензенская область"),
+    "RK": ("ЮЖНЫЙ ФО", "Республика Крым"),
+    "RO": ("ЮЖНЫЙ ФО", "Ростовская область"),
+    "RZ": ("ЦЕНТРАЛЬНЫЙ ФО", "Рязанская область"),
+    "SA": ("ПРИВОЛЖСКИЙ ФО", "Самарская область"),
+    "SK": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Республика Саха (Якутия)"),
+    "SL": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Сахалинская область"),
+    "SM": ("ЦЕНТРАЛЬНЫЙ ФО", "Смоленская область"),
+    "SR": ("ПРИВОЛЖСКИЙ ФО", "Саратовская область"),
+    "ST": ("СЕВЕРО-КАВКАЗСКИЙ ФО", "Ставропольский край"),
+    "SV": ("УРАЛЬСКИЙ ФО", "Свердловская область"),
+    "TB": ("ЦЕНТРАЛЬНЫЙ ФО", "Тамбовская область"),
+    "TL": ("ЦЕНТРАЛЬНЫЙ ФО", "Тульская область"),
+    "TO": ("СИБИРСКИЙ ФО", "Томская область"),
+    "TT": ("ПРИВОЛЖСКИЙ ФО", "Республика Татарстан"),
+    "TU": ("СИБИРСКИЙ ФО", "Республика Тыва"),
+    "TV": ("ЦЕНТРАЛЬНЫЙ ФО", "Тверская область"),
+    "TY": ("УРАЛЬСКИЙ ФО", "Тюменская область"),
+    "UD": ("ПРИВОЛЖСКИЙ ФО", "Удмуртская Республика"),
+    "UL": ("ПРИВОЛЖСКИЙ ФО", "Ульяновская область"),
+    "VG": ("ЮЖНЫЙ ФО", "Волгоградская область"),
+    "VL": ("ЦЕНТРАЛЬНЫЙ ФО", "Владимирская область"),
+    "VO": ("СЕВЕРО-ЗАПАДНЫЙ ФО", "Вологодская область"),
+    "VR": ("ЦЕНТРАЛЬНЫЙ ФО", "Воронежская область"),
+    "YN": ("УРАЛЬСКИЙ ФО", "Ямало-Ненецкий автономный округ (Тюменская обл.)"),
+    "YS": ("ЦЕНТРАЛЬНЫЙ ФО", "Ярославская область"),
+    "YV": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Еврейская автономная область"),
+    "ZK": ("ДАЛЬНЕВОСТОЧНЫЙ ФО", "Забайкальский край"),
+    "АА": ("СНГ", ""),
+}
+
+
+def correct_region_fo(df, region_ref):
+    """
+    Корректирует колонки «ФО», «Область» и «Область new».
+
+    * «ФО» и «Область» — по значению колонки «СВЗ регион» (ключ — «Регион short»):
+      «ФО» заменяется на «Округ», «Область» — на «Регион».
+    * «Область new» — по её собственному значению: определяется «СВЗ регион»
+      этой области (по справочнику и по данным), затем значение приводится
+      к каноническому «Регион» из справочника. Поэтому «Область new» может
+      отличаться от «Область», но всегда будет равна «Регион» из справочника.
+
+    Если совпадение не найдено — строка пропускается.
+    Если в справочнике «Округ» или «Регион» пустой — соответствующая
+    замена не выполняется (значение не затирается пустым).
+
+    Реализовано векторно (без построчного iterrows).
+    """
+    if df is None or len(df) == 0:
+        return df
+
+    col_svz = find_col(df, "СВЗ регион")
+    col_fo = find_col(df, "ФО")
+    col_reg = find_col(df, "Область")
+    col_new = find_col(df, "Область new")
+    if col_svz is None and col_new is None:
+        return df
+
+    df = df.copy()
+
+    okrug_map = {code: okrug for code, (okrug, _region) in region_ref.items()}
+    region_map = {code: region for code, (_okrug, region) in region_ref.items()}
+
+    # Корректировка «ФО» и «Область» по значению «СВЗ регион».
+    if col_svz is not None:
+        svz_key = norm_series(df[col_svz]).str.upper()
+        okrug_vals = svz_key.map(okrug_map)
+        region_vals = svz_key.map(region_map)
+
+        if col_fo is not None:
+            mask_fo = nonempty_series(okrug_vals)
+            df.loc[mask_fo, col_fo] = okrug_vals[mask_fo]
+
+        if col_reg is not None:
+            mask_reg = nonempty_series(region_vals)
+            df.loc[mask_reg, col_reg] = region_vals[mask_reg]
+
+    # Корректировка «Область new»: область -> её СВЗ регион -> канонический «Регион».
+    if col_new is not None:
+        # «название области -> СВЗ регион»: сначала из справочника, затем из данных.
+        name_to_code = {}
+        for code, (_okrug, region) in region_ref.items():
+            if not is_empty(region):
+                name_to_code.setdefault(squeeze(region).lower(), code)
+        if col_reg is not None and col_svz is not None:
+            pairs = pd.DataFrame({
+                "name": norm_series(df[col_reg]).str.lower(),
+                "code": norm_series(df[col_svz]).str.upper(),
+            })
+            pairs = pairs[(pairs["name"] != "") & (pairs["code"] != "")]
+            pairs = pairs.drop_duplicates(subset="name", keep="first")
+            for name, code in zip(pairs["name"], pairs["code"]):
+                name_to_code.setdefault(name, code)
+
+        new_key = norm_series(df[col_new]).str.lower()
+        code_vals = new_key.map(name_to_code)
+        canonical_vals = code_vals.map(region_map)
+        mask_new = nonempty_series(canonical_vals)
+        df.loc[mask_new, col_new] = canonical_vals[mask_new]
+
+    return df
+
+
+def correct_region_avp(avp, region_ref):
+    """
+    Приводит колонку «Регион» в AvP к каноническому «Регион» из справочника
+    по значению колонки «Region short».
+
+    Если «Region short» не найден в справочнике — строка пропускается.
+    Если «Регион» в справочнике пустой — замена не выполняется
+    (значение не затирается пустым).
+
+    Реализовано векторно (без построчного iterrows).
+    """
+    if avp is None or len(avp) == 0:
+        return avp
+
+    col_reg = find_col(avp, "Регион")
+    col_rs = find_col(avp, "Region short")
+    if col_reg is None or col_rs is None:
+        return avp
+
+    region_map = {code: region for code, (_okrug, region) in region_ref.items()}
+
+    avp = avp.copy()
+    rs_key = norm_series(avp[col_rs]).str.upper()
+    canonical_vals = rs_key.map(region_map)
+    mask = nonempty_series(canonical_vals)
+    avp.loc[mask, col_reg] = canonical_vals[mask]
+    return avp
 
 
 # ==================== UI ====================
@@ -925,7 +1122,6 @@ with tab_main:
                     del st.session_state[k]
 
             user_df_raw = clean_dataframe(read_any(user_file))
-            user_df = remove_duplicates(user_df_raw)
 
             required_user = ["Тип НП", "Город", "Широта", "Долгота", "Население",
                              "Градация", "Категория", "Область", "ФО", "СВЗ регион"]
@@ -939,6 +1135,8 @@ with tab_main:
             elif missing_ds:
                 st.error(f"В справочнике нет колонок: {missing_ds}")
             else:
+                user_df = remove_duplicates(user_df_raw)
+
                 with st.spinner("Сопоставляем..."):
                     matched = match_settlements(user_df, ds_df)
 
@@ -947,7 +1145,6 @@ with tab_main:
 
                 work["_name_orig"] = work["Город"].astype(str).str.strip()
                 work["_region_orig"] = work["Область"].astype(str).str.strip()
-                work["_code_orig"] = work["СВЗ регион"].apply(squeeze)
                 work["_cat"] = pd.to_numeric(work["Категория"], errors="coerce")
 
                 work["lat"] = work["Широта"].apply(to_float)
@@ -966,28 +1163,23 @@ with tab_main:
 
                 for c in NEW_COLS:
                     work[c] = None
-                for c in CODE_COLS:
-                    work[c] = None
 
                 if len(g3456) and len(g12):
-                    names, regions, codes, dists = find_nearest(g3456, g12)
+                    names, regions, dists = find_nearest(g3456, g12)
                     work.loc[g3456.index, "Для НП 3-6 → НП 1, 2 Имя НП"] = names
                     work.loc[g3456.index, "Для НП 3-6 → НП 1, 2 Область"] = regions
-                    work.loc[g3456.index, "_code_12"] = codes
                     work.loc[g3456.index, "Для НП 3-6 → НП 1, 2 расстояние"] = np.round(dists, 2)
 
                 if len(g56) and len(g34):
-                    names, regions, codes, dists = find_nearest(g56, g34)
+                    names, regions, dists = find_nearest(g56, g34)
                     work.loc[g56.index, "Для НП 5-6 → НП 3, 4 Имя НП"] = names
                     work.loc[g56.index, "Для НП 5-6 → НП 3, 4 Область"] = regions
-                    work.loc[g56.index, "_code_34"] = codes
                     work.loc[g56.index, "Для НП 5-6 → НП 3, 4 расстояние"] = np.round(dists, 2)
 
                 if len(g6) and len(g5):
-                    names, regions, codes, dists = find_nearest(g6, g5)
+                    names, regions, dists = find_nearest(g6, g5)
                     work.loc[g6.index, "Для НП 6 → НП 5 Имя НП"] = names
                     work.loc[g6.index, "Для НП 6 → НП 5 Область"] = regions
-                    work.loc[g6.index, "_code_5"] = codes
                     work.loc[g6.index, "Для НП 6 → НП 5 расстояние"] = np.round(dists, 2)
 
                 cat_filled = ~work["Категория"].apply(is_empty)
@@ -998,7 +1190,7 @@ with tab_main:
 
                 sheet_res = work[in_result].copy()
                 orig_cols = [c for c in user_df_saved.columns if c in sheet_res.columns]
-                sheet_res = sheet_res[orig_cols + ["match_status"] + NEW_COLS + CODE_COLS]
+                sheet_res = sheet_res[orig_cols + ["match_status"] + NEW_COLS]
 
                 sheet_res = final_dedup(sheet_res)
                 sheet_res = compute_city_new(sheet_res)
@@ -1009,6 +1201,8 @@ with tab_main:
                 sheet_res = sheet_res[
                     orig_cols + ["match_status"] + NEW_COLS + FINAL_COLS
                 ]
+
+                sheet_res = correct_region_fo(sheet_res, REGION_REF)
 
                 sheet_nf = work[~in_result].copy()
                 nf_cols = [c for c in user_df_saved.columns if c in sheet_nf.columns]
@@ -1062,6 +1256,7 @@ with tab_main:
                                 sx_df, result_df,
                                 coeffs, kf_df, avg_price_input
                             )
+                            avp = correct_region_avp(avp, REGION_REF)
                             st.session_state["avp"] = avp
                             st.session_state["avp_issues"] = issues
                             st.session_state["avp_t1"] = t1
