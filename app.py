@@ -213,6 +213,20 @@ def squeeze(s):
     return re.sub(r"\s+", " ", str(s).strip())
 
 
+def norm_series(s):
+    """Векторный аналог squeeze: строка -> обрезанные одиночные пробелы."""
+    s = s.astype("string")
+    s = s.str.replace(r"\s+", " ", regex=True).str.strip()
+    return s.fillna("")
+
+
+def nonempty_series(s):
+    """Векторный аналог not is_empty: непустые значения (не '', '-', '—')."""
+    s = s.astype("string").str.strip()
+    mask = s.notna() & (s != "") & (s != "-") & (s != "—")
+    return mask.fillna(False).astype(bool)
+
+
 def find_col(df, target):
     if target is None:
         return None
@@ -857,16 +871,20 @@ REGION_REF = {
 
 def correct_region_fo(df, region_ref):
     """
-    Корректирует колонки «ФО» и «Область» по значению колонки «СВЗ регион».
+    Корректирует колонки «ФО», «Область» и «Область new».
 
-    Для каждого значения «СВЗ регион» ищется запись в справочнике
-    (ключ — «Регион short»):
-    * «ФО» заменяется на «Округ»;
-    * «Область» — на «Регион».
+    * «ФО» и «Область» — по значению колонки «СВЗ регион» (ключ — «Регион short»):
+      «ФО» заменяется на «Округ», «Область» — на «Регион».
+    * «Область new» — по её собственному значению: определяется «СВЗ регион»
+      этой области (по справочнику и по данным), затем значение приводится
+      к каноническому «Регион» из справочника. Поэтому «Область new» может
+      отличаться от «Область», но всегда будет равна «Регион» из справочника.
 
     Если совпадение не найдено — строка пропускается.
     Если в справочнике «Округ» или «Регион» пустой — соответствующая
     замена не выполняется (значение не затирается пустым).
+
+    Реализовано векторно (без построчного iterrows).
     """
     if df is None or len(df) == 0:
         return df
@@ -874,23 +892,82 @@ def correct_region_fo(df, region_ref):
     col_svz = find_col(df, "СВЗ регион")
     col_fo = find_col(df, "ФО")
     col_reg = find_col(df, "Область")
-    if col_svz is None or (col_fo is None and col_reg is None):
+    col_new = find_col(df, "Область new")
+    if col_svz is None and col_new is None:
         return df
 
     df = df.copy()
-    for i, row in df.iterrows():
-        key = squeeze(row[col_svz]).upper()
-        if not key:
-            continue
-        ref = region_ref.get(key)
-        if ref is None:
-            continue
-        okrug, region = ref
-        if col_fo is not None and not is_empty(okrug):
-            df.at[i, col_fo] = okrug
-        if col_reg is not None and not is_empty(region):
-            df.at[i, col_reg] = region
+
+    okrug_map = {code: okrug for code, (okrug, _region) in region_ref.items()}
+    region_map = {code: region for code, (_okrug, region) in region_ref.items()}
+
+    # Корректировка «ФО» и «Область» по значению «СВЗ регион».
+    if col_svz is not None:
+        svz_key = norm_series(df[col_svz]).str.upper()
+        okrug_vals = svz_key.map(okrug_map)
+        region_vals = svz_key.map(region_map)
+
+        if col_fo is not None:
+            mask_fo = nonempty_series(okrug_vals)
+            df.loc[mask_fo, col_fo] = okrug_vals[mask_fo]
+
+        if col_reg is not None:
+            mask_reg = nonempty_series(region_vals)
+            df.loc[mask_reg, col_reg] = region_vals[mask_reg]
+
+    # Корректировка «Область new»: область -> её СВЗ регион -> канонический «Регион».
+    if col_new is not None:
+        # «название области -> СВЗ регион»: сначала из справочника, затем из данных.
+        name_to_code = {}
+        for code, (_okrug, region) in region_ref.items():
+            if not is_empty(region):
+                name_to_code.setdefault(squeeze(region).lower(), code)
+        if col_reg is not None and col_svz is not None:
+            pairs = pd.DataFrame({
+                "name": norm_series(df[col_reg]).str.lower(),
+                "code": norm_series(df[col_svz]).str.upper(),
+            })
+            pairs = pairs[(pairs["name"] != "") & (pairs["code"] != "")]
+            pairs = pairs.drop_duplicates(subset="name", keep="first")
+            for name, code in zip(pairs["name"], pairs["code"]):
+                name_to_code.setdefault(name, code)
+
+        new_key = norm_series(df[col_new]).str.lower()
+        code_vals = new_key.map(name_to_code)
+        canonical_vals = code_vals.map(region_map)
+        mask_new = nonempty_series(canonical_vals)
+        df.loc[mask_new, col_new] = canonical_vals[mask_new]
+
     return df
+
+
+def correct_region_avp(avp, region_ref):
+    """
+    Приводит колонку «Регион» в AvP к каноническому «Регион» из справочника
+    по значению колонки «Region short».
+
+    Если «Region short» не найден в справочнике — строка пропускается.
+    Если «Регион» в справочнике пустой — замена не выполняется
+    (значение не затирается пустым).
+
+    Реализовано векторно (без построчного iterrows).
+    """
+    if avp is None or len(avp) == 0:
+        return avp
+
+    col_reg = find_col(avp, "Регион")
+    col_rs = find_col(avp, "Region short")
+    if col_reg is None or col_rs is None:
+        return avp
+
+    region_map = {code: region for code, (_okrug, region) in region_ref.items()}
+
+    avp = avp.copy()
+    rs_key = norm_series(avp[col_rs]).str.upper()
+    canonical_vals = rs_key.map(region_map)
+    mask = nonempty_series(canonical_vals)
+    avp.loc[mask, col_reg] = canonical_vals[mask]
+    return avp
 
 
 # ==================== UI ====================
@@ -1179,6 +1256,7 @@ with tab_main:
                                 sx_df, result_df,
                                 coeffs, kf_df, avg_price_input
                             )
+                            avp = correct_region_avp(avp, REGION_REF)
                             st.session_state["avp"] = avp
                             st.session_state["avp_issues"] = issues
                             st.session_state["avp_t1"] = t1
