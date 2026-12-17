@@ -30,10 +30,7 @@ NEW_COLS = [
     "Для НП 6 → НП 5 расстояние",
 ]
 
-FINAL_COLS = ["Город new", "Область new", "СВЗ регион new", "Категория new", "Категория new с КФ доезда"]
-
-# Внутренние колонки: СВЗ регион строки-донора (в выгрузку не попадают)
-CODE_COLS = ["_code_12", "_code_34", "_code_5"]
+FINAL_COLS = ["Город new", "Область new", "Категория new", "Категория new с КФ доезда"]
 
 GRAD_TO_CAT = {
     "миллионник": 1,
@@ -98,6 +95,7 @@ CITY_COORDS = {
     "сириус": (43.4000, 39.9667),
 }
 
+
 # ==================== GITHUB API ====================
 def github_get_file(path):
     try:
@@ -139,6 +137,7 @@ def github_get_file(path):
 
     return content, sha
 
+
 def github_put_file(path, content_bytes, commit_message):
     try:
         cfg = st.secrets["github"]
@@ -179,6 +178,7 @@ def github_put_file(path, content_bytes, commit_message):
     except Exception as e:
         return False, str(e)
 
+
 def github_read_csv(path):
     content, _ = github_get_file(path)
     if content is None:
@@ -190,6 +190,7 @@ def github_read_csv(path):
             return pd.read_csv(io.BytesIO(content), encoding="cp1251")
         except Exception:
             return None
+
 
 # ==================== ГУК ====================
 def load_coefficients():
@@ -204,11 +205,13 @@ def load_coefficients():
             pass
     return dict(DEFAULT_COEFFS)
 
+
 # ==================== УТИЛИТЫ ====================
 def squeeze(s):
     if pd.isna(s):
         return ""
     return re.sub(r"\s+", " ", str(s).strip())
+
 
 def norm_series(s):
     """Векторный аналог squeeze: строка -> обрезанные одиночные пробелы."""
@@ -216,11 +219,13 @@ def norm_series(s):
     s = s.str.replace(r"\s+", " ", regex=True).str.strip()
     return s.fillna("")
 
+
 def nonempty_series(s):
     """Векторный аналог not is_empty: непустые значения (не '', '-', '—')."""
     s = s.astype("string").str.strip()
     mask = s.notna() & (s != "") & (s != "-") & (s != "—")
     return mask.fillna(False).astype(bool)
+
 
 def find_col(df, target):
     if target is None:
@@ -230,6 +235,7 @@ def find_col(df, target):
         if squeeze(c).lower() == target_norm:
             return c
     return None
+
 
 def is_empty(v):
     if v is None:
@@ -243,6 +249,7 @@ def is_empty(v):
         return False
     s = str(v).strip()
     return s == "" or s == "-" or s == "—"
+
 
 def to_float(v):
     if v is None:
@@ -271,6 +278,7 @@ def to_float(v):
     except (ValueError, TypeError):
         return np.nan
 
+
 def population_to_gradation(pop):
     if pop is None or pd.isna(pop):
         return None
@@ -292,10 +300,12 @@ def population_to_gradation(pop):
         return "от 10 тыс. до 50 тыс"
     return "менее 10000"
 
+
 def gradation_to_category(grad):
     if grad is None or pd.isna(grad):
         return None
     return GRAD_TO_CAT.get(str(grad).strip(), None)
+
 
 def clean_dataframe(df):
     df = df.copy()
@@ -308,6 +318,7 @@ def clean_dataframe(df):
     if "match_status" in df.columns:
         df = df.drop(columns=["match_status"])
     return df
+
 
 def remove_duplicates(user_df):
     df = user_df.copy()
@@ -329,10 +340,12 @@ def remove_duplicates(user_df):
     result = df[df.index.isin(keep_set)].drop(columns=["_cat_filled"])
     return result.reset_index(drop=True)
 
+
 def count_filled(row):
     cols = ["Город", "Широта", "Долгота", "Население",
             "Градация", "Категория", "Область"]
     return sum(1 for c in cols if c in row.index and not is_empty(row[c]))
+
 
 def final_dedup(df):
     if len(df) == 0:
@@ -358,12 +371,12 @@ def final_dedup(df):
     )
     return result.reset_index(drop=True)
 
+
 # ==================== ГОРОД NEW ====================
 def compute_city_new(sheet_res):
     sheet_res = sheet_res.copy()
     sheet_res["Город new"] = None
     sheet_res["Область new"] = None
-    sheet_res["СВЗ регион new"] = None
     sheet_res["Категория new"] = None
     sheet_res["Категория new с КФ доезда"] = None
 
@@ -381,37 +394,31 @@ def compute_city_new(sheet_res):
         K = row.get("Для НП 3-6 → НП 1, 2 Имя НП")
         L = row.get("Для НП 3-6 → НП 1, 2 расстояние")
         K_reg = row.get("Для НП 3-6 → НП 1, 2 Область")
-        K_code = row.get("_code_12")
         M = row.get("Для НП 5-6 → НП 3, 4 Имя НП")
         N = row.get("Для НП 5-6 → НП 3, 4 расстояние")
         M_reg = row.get("Для НП 5-6 → НП 3, 4 Область")
-        M_code = row.get("_code_34")
         O = row.get("Для НП 6 → НП 5 Имя НП")
         P = row.get("Для НП 6 → НП 5 расстояние")
         O_reg = row.get("Для НП 6 → НП 5 Область")
-        O_code = row.get("_code_5")
 
         B = squeeze(row["Город"])
         B_reg = squeeze(row["Область"])
-        B_code = squeeze(row["СВЗ регион"])
         B_cat = row["Категория"]
 
         L_f = to_float(L); N_f = to_float(N); P_f = to_float(P)
 
         matched_name = None
         matched_reg = None
-        matched_code = None
         if not pd.isna(L_f) and L_f < 31:
-            matched_name = K; matched_reg = K_reg; matched_code = K_code
+            matched_name = K; matched_reg = K_reg
         elif not pd.isna(N_f) and N_f < 21:
-            matched_name = M; matched_reg = M_reg; matched_code = M_code
+            matched_name = M; matched_reg = M_reg
         elif not pd.isna(P_f) and P_f < 11:
-            matched_name = O; matched_reg = O_reg; matched_code = O_code
+            matched_name = O; matched_reg = O_reg
 
         if matched_name is not None and not is_empty(matched_name):
             sheet_res.at[i, "Город new"] = matched_name
             sheet_res.at[i, "Область new"] = matched_reg
-            sheet_res.at[i, "СВЗ регион new"] = matched_code
             if not is_empty(matched_reg):
                 cat_new = city_to_cat.get(
                     (squeeze(matched_name).lower(), squeeze(matched_reg).lower())
@@ -422,7 +429,6 @@ def compute_city_new(sheet_res):
         else:
             sheet_res.at[i, "Город new"] = B
             sheet_res.at[i, "Область new"] = B_reg
-            sheet_res.at[i, "СВЗ регион new"] = B_code
             cat_new = B_cat
 
         sheet_res.at[i, "Категория new"] = cat_new
@@ -436,6 +442,7 @@ def compute_city_new(sheet_res):
         sheet_res.at[i, "Категория new с КФ доезда"] = cat_with_kf
 
     return sheet_res
+
 
 # ==================== AVP ====================
 def build_avp(sx_df, result_df, coeffs, kf_df, avg_price_input):
@@ -625,6 +632,7 @@ def build_avp(sx_df, result_df, coeffs, kf_df, avg_price_input):
 
     return avp, issues, t1, t2
 
+
 # ==================== ГЕОМЕТРИЯ ====================
 def haversine_matrix(lat1, lon1, lat2, lon2):
     lat1 = np.radians(np.asarray(lat1, dtype=float))[:, None]
@@ -637,29 +645,29 @@ def haversine_matrix(lat1, lon1, lat2, lon2):
     a = np.clip(a, 0, 1)
     return 2 * R_EARTH * np.arcsin(np.sqrt(a))
 
+
 def find_nearest(src_df, tgt_df):
     n = len(src_df)
     names = np.array([None] * n, dtype=object)
     regions = np.array([None] * n, dtype=object)
-    codes = np.array([None] * n, dtype=object)
     dists = np.full(n, np.nan)
     if len(tgt_df) == 0 or n == 0:
-        return names, regions, codes, dists
+        return names, regions, dists
     tgt = tgt_df[
         tgt_df["lat"].notna() & tgt_df["lon"].notna() &
         (tgt_df["_name_orig"].astype(str).str.strip() != "") &
         (tgt_df["_region_orig"].astype(str).str.strip() != "")
     ].copy()
     if len(tgt) == 0:
-        return names, regions, codes, dists
+        return names, regions, dists
     D = haversine_matrix(src_df["lat"].values, src_df["lon"].values,
                          tgt["lat"].values, tgt["lon"].values)
     idx = D.argmin(axis=1)
     names = tgt["_name_orig"].values[idx]
     regions = tgt["_region_orig"].values[idx]
-    codes = tgt["_code_orig"].values[idx]
     dists = D[np.arange(n), idx]
-    return names, regions, codes, dists
+    return names, regions, dists
+
 
 # ==================== МАТЧИНГ ====================
 def match_settlements(user_df, ds_df):
@@ -674,6 +682,7 @@ def match_settlements(user_df, ds_df):
         ds["_pop"] = [np.nan] * len(ds)
 
     sett_map = {}
+    pop_map = {}
     for s, r, lat, lon, pop in zip(
         ds["_s"].values, ds["_r"].values,
         ds["_lat"].values, ds["_lon"].values,
@@ -681,9 +690,11 @@ def match_settlements(user_df, ds_df):
     ):
         if not s or not r:
             continue
+        key = (s, r)
+        if key not in pop_map and not pd.isna(pop):
+            pop_map[key] = pop
         if pd.isna(lat) or pd.isna(lon):
             continue
-        key = (s, r)
         if key not in sett_map:
             sett_map[key] = (lat, lon, pop)
 
@@ -713,25 +724,43 @@ def match_settlements(user_df, ds_df):
 
         key = (u_name, u_reg)
         if key in sett_map:
-            lat, lon, pop = sett_map[key]
+            lat, lon, _ = sett_map[key]
             out.at[i, "Широта"] = float(lat)
             out.at[i, "Долгота"] = float(lon)
             out.at[i, "match_status"] = "из справочника"
-            if is_empty(out.at[i, "Население"]) and not pd.isna(pop):
-                out.at[i, "Население"] = float(pop)
-            if is_empty(out.at[i, "Градация"]):
-                grad = population_to_gradation(out.at[i, "Население"])
-                if grad is not None:
-                    out.at[i, "Градация"] = grad
-            if is_empty(out.at[i, "Категория"]):
-                cat = gradation_to_category(out.at[i, "Градация"])
-                if cat is not None:
-                    out.at[i, "Категория"] = cat
             continue
 
         out.at[i, "match_status"] = "не найдено"
 
+    # Дозаполнение Население/Градация/Категория из справочника по паре
+    # (Город, Область) — независимо от источника координат.
+    # Уже заполненные значения не перезаписываются; если совпадения нет — пропуск.
+    matched_statuses = ("из исходника", "из словаря", "из справочника")
+    for i, row in out.iterrows():
+        if out.at[i, "match_status"] not in matched_statuses:
+            continue
+        if not (is_empty(row.get("Население")) or
+                is_empty(row.get("Градация")) or
+                is_empty(row.get("Категория"))):
+            continue
+        key = (squeeze(row.get("Город", "")).lower(),
+               squeeze(row.get("Область", "")).lower())
+        pop = pop_map.get(key)
+        if pop is None or pd.isna(pop):
+            continue
+        if is_empty(out.at[i, "Население"]):
+            out.at[i, "Население"] = float(pop)
+        if is_empty(out.at[i, "Градация"]):
+            grad = population_to_gradation(out.at[i, "Население"])
+            if grad is not None:
+                out.at[i, "Градация"] = grad
+        if is_empty(out.at[i, "Категория"]):
+            cat = gradation_to_category(out.at[i, "Градация"])
+            if cat is not None:
+                out.at[i, "Категория"] = cat
+
     return out
+
 
 def read_any(f):
     raw = f.read()
@@ -757,10 +786,12 @@ def read_any(f):
     df = df.loc[:, ~df.columns.duplicated()]
     return df
 
+
 def df_to_csv_bytes(df):
     buf = io.BytesIO()
     df.to_csv(buf, index=False, encoding="utf-8-sig")
     return buf.getvalue()
+
 
 # ==================== СПРАВОЧНИК ОКРУГОВ И РЕГИОНОВ ====================
 # Ключ — «Регион short» (значение из колонки «СВЗ регион»).
@@ -857,16 +888,17 @@ REGION_REF = {
     "АА": ("СНГ", ""),
 }
 
+
 def correct_region_fo(df, region_ref):
     """
     Корректирует колонки «ФО», «Область» и «Область new».
 
     * «ФО» и «Область» — по значению колонки «СВЗ регион» (ключ — «Регион short»):
       «ФО» заменяется на «Округ», «Область» — на «Регион».
-    * «Область new» — по значению колонки «СВЗ регион new»:
-      код приводится к каноническому «Регион» из справочника. Поэтому при одном
-      коде «Область new» всегда одна и та же, независимо от написания у донора.
-      Если кода нет в справочнике — значение остаётся прежним (значение донора).
+    * «Область new» — по её собственному значению: определяется «СВЗ регион»
+      этой области (по справочнику и по данным), затем значение приводится
+      к каноническому «Регион» из справочника. Поэтому «Область new» может
+      отличаться от «Область», но всегда будет равна «Регион» из справочника.
 
     Если совпадение не найдено — строка пропускается.
     Если в справочнике «Округ» или «Регион» пустой — соответствующая
@@ -881,7 +913,6 @@ def correct_region_fo(df, region_ref):
     col_fo = find_col(df, "ФО")
     col_reg = find_col(df, "Область")
     col_new = find_col(df, "Область new")
-    col_new_code = find_col(df, "СВЗ регион new")
     if col_svz is None and col_new is None:
         return df
 
@@ -904,34 +935,31 @@ def correct_region_fo(df, region_ref):
             mask_reg = nonempty_series(region_vals)
             df.loc[mask_reg, col_reg] = region_vals[mask_reg]
 
-    # Корректировка «Область new»: по коду «СВЗ регион new» -> канонический «Регион».
+    # Корректировка «Область new»: область -> её СВЗ регион -> канонический «Регион».
     if col_new is not None:
-        if col_new_code is not None:
-            # Основной путь: код берём из «СВЗ регион new».
-            code_vals = norm_series(df[col_new_code]).str.upper()
-        else:
-            # Резервный путь (если колонки с кодом нет): область -> код -> «Регион».
-            name_to_code = {}
-            for code, (_okrug, region) in region_ref.items():
-                if not is_empty(region):
-                    name_to_code.setdefault(squeeze(region).lower(), code)
-            if col_reg is not None and col_svz is not None:
-                pairs = pd.DataFrame({
-                    "name": norm_series(df[col_reg]).str.lower(),
-                    "code": norm_series(df[col_svz]).str.upper(),
-                })
-                pairs = pairs[(pairs["name"] != "") & (pairs["code"] != "")]
-                pairs = pairs.drop_duplicates(subset="name", keep="first")
-                for name, code in zip(pairs["name"], pairs["code"]):
-                    name_to_code.setdefault(name, code)
-            new_key = norm_series(df[col_new]).str.lower()
-            code_vals = new_key.map(name_to_code)
+        # «название области -> СВЗ регион»: сначала из справочника, затем из данных.
+        name_to_code = {}
+        for code, (_okrug, region) in region_ref.items():
+            if not is_empty(region):
+                name_to_code.setdefault(squeeze(region).lower(), code)
+        if col_reg is not None and col_svz is not None:
+            pairs = pd.DataFrame({
+                "name": norm_series(df[col_reg]).str.lower(),
+                "code": norm_series(df[col_svz]).str.upper(),
+            })
+            pairs = pairs[(pairs["name"] != "") & (pairs["code"] != "")]
+            pairs = pairs.drop_duplicates(subset="name", keep="first")
+            for name, code in zip(pairs["name"], pairs["code"]):
+                name_to_code.setdefault(name, code)
 
+        new_key = norm_series(df[col_new]).str.lower()
+        code_vals = new_key.map(name_to_code)
         canonical_vals = code_vals.map(region_map)
         mask_new = nonempty_series(canonical_vals)
         df.loc[mask_new, col_new] = canonical_vals[mask_new]
 
     return df
+
 
 def correct_region_avp(avp, region_ref):
     """
@@ -960,6 +988,7 @@ def correct_region_avp(avp, region_ref):
     mask = nonempty_series(canonical_vals)
     avp.loc[mask, col_reg] = canonical_vals[mask]
     return avp
+
 
 # ==================== UI ====================
 st.set_page_config(page_title="Ближайшие НП", layout="wide")
@@ -1136,7 +1165,6 @@ with tab_main:
 
                 work["_name_orig"] = work["Город"].astype(str).str.strip()
                 work["_region_orig"] = work["Область"].astype(str).str.strip()
-                work["_code_orig"] = work["СВЗ регион"].apply(squeeze)
                 work["_cat"] = pd.to_numeric(work["Категория"], errors="coerce")
 
                 work["lat"] = work["Широта"].apply(to_float)
@@ -1155,28 +1183,23 @@ with tab_main:
 
                 for c in NEW_COLS:
                     work[c] = None
-                for c in CODE_COLS:
-                    work[c] = None
 
                 if len(g3456) and len(g12):
-                    names, regions, codes, dists = find_nearest(g3456, g12)
+                    names, regions, dists = find_nearest(g3456, g12)
                     work.loc[g3456.index, "Для НП 3-6 → НП 1, 2 Имя НП"] = names
                     work.loc[g3456.index, "Для НП 3-6 → НП 1, 2 Область"] = regions
-                    work.loc[g3456.index, "_code_12"] = codes
                     work.loc[g3456.index, "Для НП 3-6 → НП 1, 2 расстояние"] = np.round(dists, 2)
 
                 if len(g56) and len(g34):
-                    names, regions, codes, dists = find_nearest(g56, g34)
+                    names, regions, dists = find_nearest(g56, g34)
                     work.loc[g56.index, "Для НП 5-6 → НП 3, 4 Имя НП"] = names
                     work.loc[g56.index, "Для НП 5-6 → НП 3, 4 Область"] = regions
-                    work.loc[g56.index, "_code_34"] = codes
                     work.loc[g56.index, "Для НП 5-6 → НП 3, 4 расстояние"] = np.round(dists, 2)
 
                 if len(g6) and len(g5):
-                    names, regions, codes, dists = find_nearest(g6, g5)
+                    names, regions, dists = find_nearest(g6, g5)
                     work.loc[g6.index, "Для НП 6 → НП 5 Имя НП"] = names
                     work.loc[g6.index, "Для НП 6 → НП 5 Область"] = regions
-                    work.loc[g6.index, "_code_5"] = codes
                     work.loc[g6.index, "Для НП 6 → НП 5 расстояние"] = np.round(dists, 2)
 
                 cat_filled = ~work["Категория"].apply(is_empty)
@@ -1187,7 +1210,7 @@ with tab_main:
 
                 sheet_res = work[in_result].copy()
                 orig_cols = [c for c in user_df_saved.columns if c in sheet_res.columns]
-                sheet_res = sheet_res[orig_cols + ["match_status"] + NEW_COLS + CODE_COLS]
+                sheet_res = sheet_res[orig_cols + ["match_status"] + NEW_COLS]
 
                 sheet_res = final_dedup(sheet_res)
                 sheet_res = compute_city_new(sheet_res)
